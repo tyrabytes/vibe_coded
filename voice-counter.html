@@ -180,8 +180,9 @@
 
   function commandsIn(text) {
     var out = [];
-    text.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).forEach(function (w) {
-      if (w === "one") out.push("one");
+    // keep digits: Chrome usually writes "one" as "1"
+    text.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).forEach(function (w) {
+      if (w === "one" || w === "1" || w === "won" || w === "next") out.push("next");
       else if (w === "reset") out.push("reset");
     });
     return out;
