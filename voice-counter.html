@@ -123,7 +123,7 @@
 
   <div class="display">
     <div id="count" aria-live="polite">0</div>
-    <div id="heard">Say “next” to add one, “reset” to clear.</div>
+    <div id="heard">Say “one” to add one, “reset” to clear.</div>
   </div>
 
   <div class="controls">
@@ -181,7 +181,7 @@
   function commandsIn(text) {
     var out = [];
     text.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).forEach(function (w) {
-      if (w === "next") out.push("next");
+      if (w === "one") out.push("one");
       else if (w === "reset") out.push("reset");
     });
     return out;
