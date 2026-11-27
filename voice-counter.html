@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Voice Counter</title>
+<style>
+  :root {
+    --bg: #f3efe6;
+    --ink: #1d2b2a;
+    --muted: #6b7774;
+    --accent: #1f6f66;
+    --accent-ink: #ffffff;
+    --soft: #dfe8e4;
+    --danger: #a8402f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101a19;
+      --ink: #e8f0ee;
+      --muted: #8da29e;
+      --accent: #4fc2b3;
+      --accent-ink: #06211e;
+      --soft: #1b2b29;
+      --danger: #e27d6a;
+    }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Avenir Next", "Trebuchet MS", system-ui, sans-serif;
+    display: flex;
+    flex-direction: column;
+    padding: env(safe-area-inset-top) 20px calc(env(safe-area-inset-bottom) + 16px);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 16px 0 8px;
+    font-size: 15px;
+    color: var(--muted);
+  }
+  .status .dot {
+    display: inline-block;
+    width: 10px; height: 10px;
+    border-radius: 50%;
+    background: var(--muted);
+    margin-right: 8px;
+  }
+  .status.on .dot { background: var(--accent); }
+  .mic {
+    border: 1.5px solid var(--accent);
+    background: transparent;
+    color: var(--accent);
+    border-radius: 999px;
+    padding: 8px 16px;
+    font: inherit;
+    font-size: 15px;
+  }
+  .mic.on { background: var(--accent); color: var(--accent-ink); }
+  .display {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 0;
+  }
+  #count {
+    font-size: min(42vw, 260px);
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  #count.bump { animation: bump .18s ease-out; }
+  @keyframes bump { 0% { transform: scale(1.08); } 100% { transform: scale(1); } }
+  @media (prefers-reduced-motion: reduce) { #count.bump { animation: none; } }
+  #heard {
+    margin-top: 12px;
+    min-height: 1.4em;
+    font-size: 15px;
+    color: var(--muted);
+    text-align: center;
+  }
+  .controls {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .controls button {
+    border: none;
+    border-radius: 22px;
+    font: inherit;
+    font-size: 22px;
+    font-weight: 600;
+    padding: 26px 0;
+    color: var(--ink);
+    background: var(--soft);
+  }
+  .controls button:active { transform: scale(.97); }
+  .controls .plus {
+    grid-column: 1 / -1;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-size: 30px;
+    padding: 40px 0;
+  }
+  .controls .reset { color: var(--danger); }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+</style>
+</head>
+<body>
+  <div class="status" id="status">
+    <span><span class="dot"></span><span id="statusText">Mic off</span></span>
+    <button class="mic" id="micBtn" type="button">Start listening</button>
+  </div>
+
+  <div class="display">
+    <div id="count" aria-live="polite">0</div>
+    <div id="heard">Say “next” to add one, “reset” to clear.</div>
+  </div>
+
+  <div class="controls">
+    <button class="plus" id="plus" type="button">+1</button>
+    <button id="minus" type="button">−1</button>
+    <button class="reset" id="reset" type="button">Reset</button>
+  </div>
+
+<script>
+(function () {
+  var count = 0;
+  try { count = parseInt(localStorage.getItem("voiceCounter") || "0", 10) || 0; } catch (e) {}
+
+  var countEl = document.getElementById("count");
+  var heardEl = document.getElementById("heard");
+  var statusEl = document.getElementById("status");
+  var statusText = document.getElementById("statusText");
+  var micBtn = document.getElementById("micBtn");
+
+  function render(bump) {
+    countEl.textContent = count;
+    try { localStorage.setItem("voiceCounter", String(count)); } catch (e) {}
+    if (bump) {
+      countEl.classList.remove("bump");
+      void countEl.offsetWidth;
+      countEl.classList.add("bump");
+    }
+  }
+  function inc() { count += 1; render(true); if (navigator.vibrate) navigator.vibrate(20); }
+  function dec() { count = Math.max(0, count - 1); render(true); }
+  function reset() { count = 0; render(true); if (navigator.vibrate) navigator.vibrate([30, 40, 30]); }
+
+  document.getElementById("plus").onclick = inc;
+  document.getElementById("minus").onclick = dec;
+  document.getElementById("reset").onclick = reset;
+  render(false);
+
+  /* ---- Voice ---- */
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var rec = null;
+  var wantListening = false;
+  var handled = {}; // result index -> number of words already processed
+
+  function setStatus(on, text) {
+    statusEl.classList.toggle("on", on);
+    micBtn.classList.toggle("on", on);
+    micBtn.textContent = on ? "Stop listening" : "Start listening";
+    statusText.textContent = text;
+  }
+
+  function handleWords(text) {
+    var words = text.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
+    var acted = false;
+    words.forEach(function (w) {
+      if (w === "next") { inc(); acted = true; }
+      else if (w === "reset") { reset(); acted = true; }
+    });
+    return acted;
+  }
+
+  function start() {
+    if (!SR) {
+      setStatus(false, "Voice not supported here");
+      heardEl.textContent = "Open this page in Chrome (Android) or Safari (iOS). Buttons still work.";
+      return;
+    }
+    rec = new SR();
+    rec.lang = "en-US";
+    rec.continuous = true;
+    rec.interimResults = true;
+
+    rec.onstart = function () { setStatus(true, "Listening"); };
+
+    rec.onresult = function (e) {
+      var latest = "";
+      for (var i = e.resultIndex; i < e.results.length; i++) {
+        var r = e.results[i];
+        var t = r[0].transcript;
+        latest = t;
+        // Act on interim results for speed, but only on words not yet handled for this result
+        var words = t.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
+        var seen = handled[i] || 0;
+        var fresh = words.slice(seen);
+        if (fresh.length) {
+          handleWords(fresh.join(" "));
+          handled[i] = words.length;
+        }
+        if (r.isFinal) { delete handled[i]; }
+      }
+      if (latest) heardEl.textContent = "Heard: " + latest.trim();
+    };
+
+    rec.onerror = function (e) {
+      if (e.error === "not-allowed" || e.error === "service-not-allowed") {
+        wantListening = false;
+        setStatus(false, "Mic blocked");
+        heardEl.textContent = "Allow microphone access for this page in your browser settings.";
+      } else if (e.error === "audio-capture") {
+        wantListening = false;
+        setStatus(false, "No microphone found");
+      }
+      // "no-speech" and "aborted" just fall through to onend, which restarts
+    };
+
+    rec.onend = function () {
+      handled = {};
+      if (wantListening) {
+        setTimeout(function () { try { rec.start(); } catch (e) {} }, 200);
+      } else {
+        setStatus(false, "Mic off");
+      }
+    };
+
+    wantListening = true;
+    try { rec.start(); } catch (e) {}
+  }
+
+  function stop() {
+    wantListening = false;
+    if (rec) { try { rec.stop(); } catch (e) {} }
+    setStatus(false, "Mic off");
+  }
+
+  micBtn.onclick = function () { wantListening ? stop() : start(); };
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden && wantListening) stop();
+  });
+
+  if (!SR) {
+    setStatus(false, "Voice not supported here");
+  }
+})();
+</script>
+</body>
+</html>
