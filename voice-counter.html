@@ -165,53 +165,53 @@
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   var rec = null;
   var wantListening = false;
-  var handled = {}; // result index -> number of words already processed
+  var running = false;
+  var startedAt = 0;
+  var quickEnds = 0;
+  var processed = {};   // result index -> number of commands already acted on
+  var wakeLock = null;
 
   function setStatus(on, text) {
     statusEl.classList.toggle("on", on);
-    micBtn.classList.toggle("on", on);
-    micBtn.textContent = on ? "Stop listening" : "Start listening";
+    micBtn.classList.toggle("on", wantListening);
+    micBtn.textContent = wantListening ? "Stop listening" : "Start listening";
     statusText.textContent = text;
   }
 
-  function handleWords(text) {
-    var words = text.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
-    var acted = false;
-    words.forEach(function (w) {
-      if (w === "next") { inc(); acted = true; }
-      else if (w === "reset") { reset(); acted = true; }
+  function commandsIn(text) {
+    var out = [];
+    text.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).forEach(function (w) {
+      if (w === "next") out.push("next");
+      else if (w === "reset") out.push("reset");
     });
-    return acted;
+    return out;
   }
 
-  function start() {
-    if (!SR) {
-      setStatus(false, "Voice not supported here");
-      heardEl.textContent = "Open this page in Chrome (Android) or Safari (iOS). Buttons still work.";
-      return;
-    }
+  function build() {
     rec = new SR();
     rec.lang = "en-US";
-    rec.continuous = true;
+    rec.continuous = false;      // short sessions restart far more reliably on phones
     rec.interimResults = true;
+    rec.maxAlternatives = 1;
 
-    rec.onstart = function () { setStatus(true, "Listening"); };
+    rec.onstart = function () {
+      running = true;
+      startedAt = Date.now();
+      processed = {};
+      setStatus(true, "Listening");
+    };
 
     rec.onresult = function (e) {
       var latest = "";
-      for (var i = e.resultIndex; i < e.results.length; i++) {
-        var r = e.results[i];
-        var t = r[0].transcript;
+      for (var i = 0; i < e.results.length; i++) {
+        var t = e.results[i][0].transcript;
         latest = t;
-        // Act on interim results for speed, but only on words not yet handled for this result
-        var words = t.toLowerCase().replace(/[^a-z\s]/g, " ").split(/\s+/).filter(Boolean);
-        var seen = handled[i] || 0;
-        var fresh = words.slice(seen);
-        if (fresh.length) {
-          handleWords(fresh.join(" "));
-          handled[i] = words.length;
+        var cmds = commandsIn(t);
+        var done = processed[i] || 0;
+        for (var j = done; j < cmds.length; j++) {
+          if (cmds[j] === "next") inc(); else reset();
         }
-        if (r.isFinal) { delete handled[i]; }
+        processed[i] = Math.max(done, cmds.length);
       }
       if (latest) heardEl.textContent = "Heard: " + latest.trim();
     };
@@ -225,24 +225,61 @@
         wantListening = false;
         setStatus(false, "No microphone found");
       }
-      // "no-speech" and "aborted" just fall through to onend, which restarts
+      // no-speech / aborted / network: onend fires next and restarts
     };
 
     rec.onend = function () {
-      handled = {};
-      if (wantListening) {
-        setTimeout(function () { try { rec.start(); } catch (e) {} }, 200);
-      } else {
-        setStatus(false, "Mic off");
-      }
+      running = false;
+      if (!wantListening) { setStatus(false, "Mic off"); return; }
+      // If sessions are dying instantly, back off a little to avoid a restart loop
+      quickEnds = (Date.now() - startedAt < 700) ? quickEnds + 1 : 0;
+      setTimeout(restart, quickEnds > 2 ? 600 : 0);
     };
+  }
 
+  function restart() {
+    if (!wantListening || running) return;
+    try { rec.start(); }
+    catch (err) {
+      // "already started" or similar: rebuild and try again shortly
+      try { rec.abort(); } catch (e2) {}
+      build();
+      setTimeout(function () { if (wantListening && !running) { try { rec.start(); } catch (e3) {} } }, 300);
+    }
+  }
+
+  // Safety net: if recognition silently died, bring it back
+  setInterval(function () {
+    if (wantListening && !running) restart();
+  }, 2500);
+
+  function getWakeLock() {
+    if (navigator.wakeLock && !wakeLock) {
+      navigator.wakeLock.request("screen").then(function (l) {
+        wakeLock = l;
+        l.addEventListener("release", function () { wakeLock = null; });
+      }).catch(function () {});
+    }
+  }
+  function dropWakeLock() {
+    if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+  }
+
+  function start() {
+    if (!SR) {
+      setStatus(false, "Voice not supported here");
+      heardEl.textContent = "Open this page in Chrome (Android) or Safari (iOS). Buttons still work.";
+      return;
+    }
+    build();
     wantListening = true;
-    try { rec.start(); } catch (e) {}
+    getWakeLock();
+    restart();
   }
 
   function stop() {
     wantListening = false;
+    dropWakeLock();
     if (rec) { try { rec.stop(); } catch (e) {} }
     setStatus(false, "Mic off");
   }
@@ -250,12 +287,11 @@
   micBtn.onclick = function () { wantListening ? stop() : start(); };
 
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden && wantListening) stop();
+    if (document.hidden) { dropWakeLock(); }
+    else if (wantListening) { getWakeLock(); restart(); }
   });
 
-  if (!SR) {
-    setStatus(false, "Voice not supported here");
-  }
+  if (!SR) setStatus(false, "Voice not supported here");
 })();
 </script>
 </body>
